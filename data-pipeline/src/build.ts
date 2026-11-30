@@ -66,10 +66,11 @@ async function load(file: string, region: Region) {
     if (kind) {
       const c: number[] = g.type === "Point" ? g.coordinates : turf.centroid(f).geometry.coordinates;
       if (inRegion(c[0], c[1])) {
+        // Wikipedia only counts for outdoor places: a famous memorial or roller coaster ("attraction") is not a famous hike.
         // Parking spaces: the mapped capacity, else roughly one car per 25 m² of mapped lot.
         let spaces: number | undefined;
         if (kind === "parking") spaces = Number.parseInt(t.capacity) || (/Polygon/.test(g.type) ? Math.round(turf.area(f) / 25) : undefined);
-        pois.push({ id: `${String(t["@type"] ?? "x")[0]}${t["@id"] ?? pois.length}`, kind, name: t.name, lon: c[0], lat: c[1], info: campInfo(t), fee: t.fee, wiki: wikiRef(t), spaces });
+        pois.push({ id: `${String(t["@type"] ?? "x")[0]}${t["@id"] ?? pois.length}`, kind, name: t.name, lon: c[0], lat: c[1], info: campInfo(t), fee: t.fee, wiki: kind === "landmark" && !t.natural ? undefined : wikiRef(t), spaces });
       }
     }
     if (t.name && TRAIL_HW.has(t.highway) && !trailWiki.has(t.name)) { const w = wikiRef(t); if (w) trailWiki.set(t.name, w); }
