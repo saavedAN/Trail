@@ -15,11 +15,14 @@ import { REGIONS, type HikeDef, type Box, type Region } from "./regions.ts";
 import { regionShape } from "./region.ts";
 import { areaFrom, campInfo, landFor, npsPark, type Area } from "./camping.ts";
 import { statsFor, round, KM_TO_MI, type RouteType } from "./stats.ts";
+import { pageViews, popularity, wikiRef, type PopularityInput, type WikiRef } from "./popularity.ts";
+import { TRAIL_HW } from "./network.ts";
 
 export type FeatureKind = "parking" | "campsite" | "shelter" | "water" | "viewpoint" | "waterfall" | "peak" | "trailhead" | "toilets" | "landmark";
 
-type Poi = { id: string; kind: FeatureKind; name?: string; lon: number; lat: number; info?: string; fee?: string };
-export type TrailFeature = { kind: FeatureKind; name?: string; lon: number; lat: number; mi: number; info?: string };
+type Poi = { id: string; kind: FeatureKind; name?: string; lon: number; lat: number; info?: string; fee?: string; wiki?: WikiRef; spaces?: number };
+/** `wiki` is only used while building (for popularity) and is not written out. */
+export type TrailFeature = { kind: FeatureKind; name?: string; lon: number; lat: number; mi: number; info?: string; wiki?: WikiRef };
 
 const MAX_ONE_WAY_M = 13000; // ~8 miles each way
 const MIN_ONE_WAY_M = 400; // shorter than this is a roadside stop, not a hike
@@ -48,6 +51,7 @@ async function load(file: string, region: Region) {
   const net = new Network();
   const pois: Poi[] = [];
   const areas: Area[] = [];
+  const trailWiki = new Map<string, WikiRef>(); // trail name -> Wikipedia link
   const rl = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
   for await (let line of rl) {
     line = line.replace(/^\x1e/, "").trim();
@@ -61,12 +65,18 @@ async function load(file: string, region: Region) {
     const kind = kindOf(t);
     if (kind) {
       const c: number[] = g.type === "Point" ? g.coordinates : turf.centroid(f).geometry.coordinates;
-      if (inRegion(c[0], c[1])) pois.push({ id: `${String(t["@type"] ?? "x")[0]}${t["@id"] ?? pois.length}`, kind, name: t.name, lon: c[0], lat: c[1], info: campInfo(t), fee: t.fee });
+      if (inRegion(c[0], c[1])) {
+        // Parking spaces: the mapped capacity, else roughly one car per 25 m² of mapped lot.
+        let spaces: number | undefined;
+        if (kind === "parking") spaces = Number.parseInt(t.capacity) || (/Polygon/.test(g.type) ? Math.round(turf.area(f) / 25) : undefined);
+        pois.push({ id: `${String(t["@type"] ?? "x")[0]}${t["@id"] ?? pois.length}`, kind, name: t.name, lon: c[0], lat: c[1], info: campInfo(t), fee: t.fee, wiki: wikiRef(t), spaces });
+      }
     }
+    if (t.name && TRAIL_HW.has(t.highway) && !trailWiki.has(t.name)) { const w = wikiRef(t); if (w) trailWiki.set(t.name, w); }
     if (t.highway && g.type === "LineString" && kind === null) net.addWay(g.coordinates, t);
   }
   net.finish();
-  return { net, pois, areas };
+  return { net, pois, areas, trailWiki };
 }
 
 class PoiIndex {
@@ -110,24 +120,35 @@ function featuresAlong(coords: number[][], idx: PoiIndex, maxM: number): TrailFe
     const near = turf.nearestPointOnLine(line, [p.lon, p.lat], { units: "kilometers" });
     if ((near.properties.dist ?? 1) * 1000 > maxM) continue;
     const key = `${p.kind}:${p.name ?? `${round(p.lon, 3)},${round(p.lat, 3)}`}`;
-    if (!seen.has(key)) seen.set(key, { kind: p.kind, name: p.name, lon: round(p.lon, 6), lat: round(p.lat, 6), mi: round((near.properties.location ?? 0) * KM_TO_MI, 2), ...(p.info ? { info: p.info } : {}) });
+    if (!seen.has(key)) seen.set(key, { kind: p.kind, name: p.name, lon: round(p.lon, 6), lat: round(p.lat, 6), mi: round((near.properties.location ?? 0) * KM_TO_MI, 2), ...(p.info ? { info: p.info } : {}), ...(p.wiki ? { wiki: p.wiki } : {}) });
   }
   return [...seen.values()].sort((a, b) => a.mi - b.mi);
 }
 
 const slug = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
 
+type Parking = { name?: string; lon: number; lat: number; fee?: string; spaces?: number; start: PopularityInput["start"] };
 type Hike = {
-  id: string; name: string; type: RouteType; dest?: FeatureKind; route: Route;
-  parking: { name?: string; lon: number; lat: number; fee?: string };
+  id: string; name: string; type: RouteType; dest?: FeatureKind; route: Route; parking: Parking;
+  /** Wikipedia link of the destination. */
+  destWiki?: WikiRef;
+  curated?: boolean;
 };
+
+/** Where a hike starts: a mapped lot, a mapped trailhead, or roadside where the trail meets a road. */
+function parkingAt(net: Network, node: number, lotAt: Map<number, Poi>, trailheadAt: Map<number, Poi>): Parking {
+  const lot = lotAt.get(node) ?? trailheadAt.get(node);
+  if (lot) return { name: lot.name, lon: lot.lon, lat: lot.lat, fee: lot.fee, spaces: lot.spaces, start: lot.kind === "parking" ? "lot" : "trailhead" };
+  const road = net.roadName(node);
+  return { name: road ? `Roadside parking, ${road}` : "Roadside parking", lon: net.lon[node], lat: net.lat[node], start: "roadside" };
+}
 
 async function main() {
   const [regionId = "virginia", file] = process.argv.slice(2);
   const region = REGIONS[regionId];
   if (!region || !file) throw new Error("usage: build.ts <region> <export.geojsonseq>");
   console.time("load");
-  const { net, pois, areas } = await load(file, region);
+  const { net, pois, areas, trailWiki } = await load(file, region);
   console.log(`${areas.length} parks and forests`);
   const forests = [...new Set(areas.map((a) => a.name).filter((n) => /national (forest|park|scenic)|wilderness/i.test(n)))];
   console.log(`  federal lands: ${forests.join("; ")}`);
@@ -200,11 +221,8 @@ async function main() {
     const m = route.trailM + route.roadM;
     if (m < (d.kind === "waterfall" ? 150 : MIN_ONE_WAY_M)) { why(d, "roadside (too short)"); continue; }
     if (route.trailM < m * 0.6) { why(d, "mostly road walking"); continue; }
-    const lot = lotAt.get(r.node) ?? trailheadAt.get(r.node);
-    const parking = lot
-      ? { name: lot.name, lon: lot.lon, lat: lot.lat, fee: lot.fee }
-      : { name: net.roadName(r.node) ? `Roadside parking, ${net.roadName(r.node)}` : "Roadside parking", lon: net.lon[r.node], lat: net.lat[r.node] };
-    auto.push({ id: "", name: d.name!, type: "out-and-back", dest: d.kind, route, parking });
+    const parking = parkingAt(net, r.node, lotAt, trailheadAt);
+    auto.push({ id: "", name: d.name!, type: "out-and-back", dest: d.kind, route, parking, destWiki: d.wiki });
     if (watch.test(d.name!)) console.log(`  built ${d.name}: ${(m / 1609.34).toFixed(1)} mi one way from ${parking.name}`);
   }
   console.log("Skipped destinations:", JSON.stringify(skip));
@@ -237,6 +255,7 @@ async function main() {
   await mkdir(path.join(outDir, "trails"), { recursive: true });
   const ids = new Set<string>();
   const index: Summary[] = [];
+  const built: { summary: Summary; detail: object; pop: PopularityInput }[] = [];
   let done = 0;
   const work = hikes.map((h) => async () => {
     let id = slug(h.name) || "hike";
@@ -270,12 +289,33 @@ async function main() {
       ...rest, counts, via: h.route.viaNames.slice(0, 4),
       parking: { name: h.parking.name ?? null, lon: round(h.parking.lon, 5), lat: round(h.parking.lat, 5) },
       bbox: turf.bbox(line).map((n) => round(n, 5)),
+      popularity: 0, popular: false,
     };
-    index.push(summary);
-    await writeFile(path.join(outDir, "trails", `${id}.json`), JSON.stringify({ ...summary, profile, features, geometry }));
+    const placeRefs = [
+      ...(h.destWiki ? [h.destWiki] : []),
+      ...features.filter((f) => f.wiki && f.wiki !== h.destWiki && DEST_KINDS.includes(f.kind)).map((f) => f.wiki!),
+    ];
+    const trailRefs = h.route.viaNames.filter((v) => !/^appalachian/i.test(v)).map((v) => trailWiki.get(v)).filter((w): w is WikiRef => !!w);
+    const pop: PopularityInput = {
+      destRef: h.destWiki ?? null, placeRefs, trailRefs, curated: !!h.curated, start: h.parking.start, spaces: h.parking.spaces,
+      lotNamed: h.parking.start === "lot" && !!h.parking.name, nationalPark: !!park, dest: h.dest ?? null,
+    };
+    built.push({ summary, detail: { profile, features: features.map(({ wiki, ...f }) => f), geometry }, pop });
     if (++done % 250 === 0) console.log(`  ${done}/${hikes.length}`);
   });
   await pool(work, 8);
+
+  // Popularity: Wikipedia readership plus trailhead and hand-picked signals. The top 5% get a "Popular" badge.
+  const views = await pageViews(built.flatMap((b) => [...b.pop.placeRefs, ...b.pop.trailRefs]));
+  for (const b of built) b.summary.popularity = popularity(b.pop, views);
+  const scores = built.map((b) => b.summary.popularity).sort((a, b) => b - a);
+  const cut = Math.max(35, scores[Math.floor(scores.length * 0.05)] ?? 0);
+  for (const { summary, detail } of built) {
+    summary.popular = summary.popularity >= cut;
+    index.push(summary);
+    await writeFile(path.join(outDir, "trails", `${summary.id}.json`), JSON.stringify({ ...summary, ...detail }));
+  }
+  console.log(`Popularity: ${index.filter((t) => t.popular).length} hikes marked popular (score >= ${cut})`);
   index.sort((a, b) => a.id.localeCompare(b.id));
   await writeFile(path.join(outDir, "index.json"), JSON.stringify({ region: region.name, generated: new Date().toISOString(), trails: index }));
   await writeFile(path.join(outDir, "SAMPLE.md"), report(region.name, index, problems));
@@ -353,10 +393,7 @@ function namedTrailHikes(net: Network, lotAt: Map<number, Poi>, trailheadAt: Map
       const route = toRoute(net, path, edges);
       const m = route.trailM + route.roadM;
       if (route.trailM < m * 0.6) { skipped.road++; continue; }
-      const lot = lotAt.get(start) ?? trailheadAt.get(start);
-      const parking = lot
-        ? { name: lot.name, lon: lot.lon, lat: lot.lat, fee: lot.fee }
-        : { name: net.roadName(start) ? `Roadside parking, ${net.roadName(start)}` : "Roadside parking", lon: net.lon[start], lat: net.lat[start] };
+      const parking = parkingAt(net, start, lotAt, trailheadAt);
       out.push({ id: "", name: net.names[nm], type, route, parking });
       for (const p of path) covered.add(key(net.lon[p], net.lat[p]));
     }
@@ -370,9 +407,17 @@ function curated(def: HikeDef, net: Network, pois: Poi[], lotAt: Map<number, Poi
   const missing = def.via.find((_, i) => !stops[i]);
   if (missing) return `no feature named "${missing}"`;
   const first = stops[0]!;
-  const lots = [...lotAt.entries()].filter(([, p]) => p.name && def.parking.test(p.name) && haversine(p.lon, p.lat, first.lon, first.lat) < 15000);
-  if (!lots.length) return `no parking lot matching ${def.parking}`;
-  const [lotNode, lot] = lots.sort((a, b) => haversine(a[1].lon, a[1].lat, first.lon, first.lat) - haversine(b[1].lon, b[1].lat, first.lon, first.lat))[0];
+  // Parking: a lot whose name matches, or (for unnamed lots) the lot nearest a given point.
+  const want = def.parking;
+  const lots = Array.isArray(want)
+    ? [...lotAt.entries()].filter(([, p]) => haversine(p.lon, p.lat, want[0], want[1]) < 300)
+    : [...lotAt.entries()].filter(([, p]) => p.name && want.test(p.name) && haversine(p.lon, p.lat, first.lon, first.lat) < 15000);
+  if (!lots.length) return `no parking lot ${Array.isArray(want) ? `within 300 m of ${want}` : `matching ${want}`}`;
+  const [ax, ay] = Array.isArray(want) ? want : [first.lon, first.lat];
+  const [lotNode, lot] = lots.sort((a, b) => haversine(a[1].lon, a[1].lat, ax, ay) - haversine(b[1].lon, b[1].lat, ax, ay))[0];
+  // Prefer the named trail (e.g. the Appalachian Trail over a parallel fire road).
+  const prefer = def.prefer;
+  const weight = prefer ? (k: number) => (prefer.test(net.names[net.edgeName[k]]) ? 0.6 : 1) : undefined;
   const nodes = [lotNode];
   for (const s of stops) {
     const n = net.nearest(s!.lon, s!.lat, 200, true);
@@ -384,13 +429,17 @@ function curated(def: HikeDef, net: Network, pois: Poi[], lotAt: Map<number, Poi
   const path: number[] = [], edges: number[] = [];
   for (let i = 1; i < nodes.length; i++) {
     const target = nodes[i];
-    const r = net.search(nodes[i - 1], (n) => n === target, MAX_ONE_WAY_M * 2, avoid);
+    const r = net.search(nodes[i - 1], (n) => n === target, MAX_ONE_WAY_M * 2, avoid, 4, weight);
     if (!r) return "no connected path";
     for (let j = 1; j < r.path.length; j++) avoid.add(edgeKey(r.path[j - 1], r.path[j]));
     path.push(...(path.length ? r.path.slice(1) : r.path));
     edges.push(...r.edges);
   }
-  return { id: def.id, name: def.name, type: def.type, route: toRoute(net, path, edges), parking: { name: lot.name, lon: lot.lon, lat: lot.lat, fee: lot.fee } };
+  const last = stops.at(-1)!;
+  return {
+    id: def.id, name: def.name, type: def.type, dest: last.kind, route: toRoute(net, path, edges), curated: true, destWiki: last.wiki,
+    parking: { name: lot.name, lon: lot.lon, lat: lot.lat, fee: lot.fee, spaces: lot.spaces, start: "lot" },
+  };
 }
 
 async function pool(jobs: (() => Promise<void>)[], n: number) {
@@ -403,6 +452,9 @@ type Summary = {
   fee: "entrance" | "parking" | "free" | null; freeCamping: boolean; parkCode: string | null; lengthMi: number; gainFt: number; lossFt: number; highFt: number; lowFt: number;
   rating: number; difficulty: string; difficultySimple: string; hours: number; counts: Record<string, number>; via: string[];
   parking: { name: string | null; lon: number; lat: number }; bbox: number[];
+  /** 0-100, how well known the hike is (see popularity.ts). */
+  popularity: number;
+  popular: boolean;
 };
 
 function report(name: string, trails: Summary[], problems: string[]): string {
@@ -415,9 +467,17 @@ function report(name: string, trails: Summary[], problems: string[]): string {
     "",
     `${trails.length} hikes. By difficulty: ${Object.entries(by).map(([k, v]) => `${v} ${k}`).join(", ")}.`,
     "",
-    "| Hike | Type | Miles | Gain (ft) | High (ft) | Difficulty | Hours | Parking | Features |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...pick.map((t) => `| ${t.name} | ${t.type} | ${t.lengthMi} | ${t.gainFt} | ${t.highFt} | ${t.difficulty} | ${t.hours} | ${t.parking.name ?? "unnamed lot"} | ${Object.entries(t.counts).map(([k, v]) => `${v} ${k}`).join(", ")} |`),
+    "| Hike | Type | Miles | Gain (ft) | High (ft) | Difficulty | Hours | Parking | Features | Popularity |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...pick.map((t) => `| ${t.name} | ${t.type} | ${t.lengthMi} | ${t.gainFt} | ${t.highFt} | ${t.difficulty} | ${t.hours} | ${t.parking.name ?? "unnamed lot"} | ${Object.entries(t.counts).map(([k, v]) => `${v} ${k}`).join(", ")} | ${t.popularity}${t.popular ? " ★" : ""} |`),
+    "",
+    "## Most popular",
+    "",
+    ...[...trails].sort((a, b) => b.popularity - a.popularity).slice(0, 25).map((t) => `- ${t.name} (${t.popularity}) · ${t.lengthMi} mi · ${t.parking.name ?? "unnamed lot"}`),
+    "",
+    "## McAfee Knob search",
+    "",
+    ...trails.filter((t) => /mcafee/i.test(`${t.name} ${t.via.join(" ")}`)).sort((a, b) => b.popularity - a.popularity).map((t) => `- ${t.name} (${t.popularity}) · ${t.lengthMi} mi, ${t.gainFt} ft · via ${t.via.join(", ")}`),
     "",
     problems.length ? "## Problems\n\n" + problems.map((p) => `- ${p}`).join("\n") : "",
     "",

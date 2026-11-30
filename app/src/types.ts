@@ -30,6 +30,10 @@ export type TrailSummary = {
   freeCamping?: boolean;
   /** National Park Service unit, for park alerts. */
   parkCode?: string | null;
+  /** 0-100: how well known the hike is (Wikipedia readership, trailhead, hand-picked classics). Older data may not have it. */
+  popularity?: number;
+  /** Among the best-known hikes in the region. */
+  popular?: boolean;
 };
 
 export type ProfilePoint = { mi: number; ft: number; lon: number; lat: number };

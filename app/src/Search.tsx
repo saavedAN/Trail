@@ -79,6 +79,7 @@ export function Search({ trails, filters: f, setFilters, me }: Props) {
       <div className="result-bar">
         <span>{rows.length.toLocaleString()} hikes</span>
         <select value={f.sort} onChange={(e) => set({ sort: e.target.value as SortKey })}>
+          <option value="popular">{f.text.trim() ? "Best match" : "Most popular"}</option>
           <option value="distance">Closest to me</option>
           <option value="length">Shortest</option>
           <option value="gain">Least climbing</option>
