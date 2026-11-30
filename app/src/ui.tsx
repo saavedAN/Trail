@@ -38,7 +38,7 @@ export function TrailCard({ t, distance, badge }: { t: TrailSummary; distance?: 
     <button className="card" onClick={() => go(`#/trail/${t.id}`)}>
       <div className="card-top">
         <span className="card-name">{t.name}</span>
-        {badge && <span className="badge">{badge}</span>}
+        {badge ? <span className="badge">{badge}</span> : t.popular && <span className="badge popular" title="One of the best-known hikes around">★ Popular</span>}
       </div>
       <div className="card-meta">
         <DifficultyPill t={t} />

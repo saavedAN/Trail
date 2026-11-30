@@ -136,8 +136,9 @@ export class Network {
   /**
    * Dijkstra from `src` until a node in `targets` is reached (or `maxM` of cost is exceeded).
    * Edges in `avoid` cost `penalty` times more (used to make loops return a different way).
+   * `weight` scales an edge's cost by its index (e.g. to prefer a named trail).
    */
-  search(src: number, isTarget: (n: number) => boolean, maxM: number, avoid?: Set<number>, penalty = 4): { node: number; cost: number; path: number[]; edges: number[] } | null {
+  search(src: number, isTarget: (n: number) => boolean, maxM: number, avoid?: Set<number>, penalty = 4, weight?: (k: number) => number): { node: number; cost: number; path: number[]; edges: number[] } | null {
     const dist = new Map<number, number>([[src, 0]]);
     const prev = new Map<number, number>();
     const prevEdge = new Map<number, number>();
@@ -154,7 +155,7 @@ export class Network {
       if (d > maxM) break;
       for (let k = this.off[u]; k < this.off[u + 1]; k++) {
         const v = this.to[k];
-        const nd = d + this.w[k] * (avoid?.has(edgeKey(u, v)) ? penalty : 1);
+        const nd = d + this.w[k] * (avoid?.has(edgeKey(u, v)) ? penalty : 1) * (weight ? weight(k) : 1);
         if (nd < (dist.get(v) ?? Infinity)) { dist.set(v, nd); prev.set(v, u); prevEdge.set(v, k); heap.push(v, nd); }
       }
     }

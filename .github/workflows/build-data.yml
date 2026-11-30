@@ -39,6 +39,12 @@ jobs:
           path: data-pipeline/.cache/terrarium
           key: terrarium-${{ github.run_id }}
           restore-keys: terrarium-
+      - name: Cache Wikipedia page views
+        uses: actions/cache@v4
+        with:
+          path: data-pipeline/.cache/wiki.json
+          key: wiki-${{ github.run_id }}
+          restore-keys: wiki-
       - name: Install osmium
         run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
       - run: npm ci
@@ -76,16 +82,19 @@ jobs:
         run: npx tsx src/build.ts "$REGION" ../osm/region.geojsonseq
       - name: Show sample
         run: cat "data/$REGION/SAMPLE.md" >> "$GITHUB_STEP_SUMMARY"
+      # Builds from main go live (the `data` branch); builds from other branches go to `data-preview` to check first.
       - name: Publish to the data branch
+        env:
+          TARGET: ${{ github.ref == 'refs/heads/main' && 'data' || 'data-preview' }}
         run: |
           cp "data/$REGION/SAMPLE.md" /tmp/SAMPLE.md
           cd data
-          git init -q -b data
+          git init -q -b "$TARGET"
           git config user.name "trail-data-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -qm "Trail data built from ${GITHUB_SHA::7}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" data
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "$TARGET"
       - name: Redeploy the app with the new data
         if: github.ref == 'refs/heads/main'
         run: gh workflow run deploy-app.yml --ref main
