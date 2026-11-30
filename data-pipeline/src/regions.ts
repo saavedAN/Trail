@@ -46,7 +46,7 @@ export const REGIONS: Record<string, Region> = {
       { id: "stony-man-loop", name: "Stony Man via Appalachian Trail", type: "loop", parking: /stony man/i, via: ["Stony Man"] },
       // The classic: the big VA-311 lot (unnamed in OSM), north on the AT. Not the Bennett Springs side.
       { id: "mcafee-knob", name: "McAfee Knob", type: "out-and-back", parking: [-80.08985, 37.38006], prefer: /^appalachian/i, via: ["McAfee Knob"] },
-      { id: "dragons-tooth", name: "Dragon's Tooth", type: "out-and-back", parking: /dragon/i, via: ["Dragon's Tooth"] },
+      { id: "dragons-tooth", name: "Dragon's Tooth", type: "out-and-back", parking: [-80.15609, 37.37865], via: ["Dragon's Tooth"] },
       { id: "tinker-cliffs", name: "Tinker Cliffs via Andy Layne Trail", type: "out-and-back", parking: /andy layne/i, via: ["Tinker Cliffs"] },
       { id: "bearfence-loop", name: "Bearfence Mountain Loop", type: "loop", parking: /bearfence/i, via: ["Bearfence Mountain"] },
     ],

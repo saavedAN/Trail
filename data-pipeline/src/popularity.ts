@@ -13,7 +13,18 @@ import path from "node:path";
 const CACHE = path.resolve(import.meta.dirname, "../.cache/wiki.json");
 const MAX_AGE_DAYS = 25;
 // Generic client name (Wikimedia asks automated clients to identify themselves).
-const UA = { "User-Agent": "trail-data-build/1.0 (open-data hiking map; monthly batch)", "Api-User-Agent": "trail-data-build/1.0" };
+const UA = { "User-Agent": "TrailDataBuild/1.0 (open-data hiking map, monthly batch job on GitHub Actions)", "Api-User-Agent": "TrailDataBuild/1.0" };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Fetch politely: on 429/5xx wait (Retry-After, else 2, 4, 8… s) and try again, up to 6 times. */
+async function politeFetch(url: string): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { headers: UA });
+    if ((res.status !== 429 && res.status < 500) || attempt >= 5) return res;
+    const wait = Number(res.headers.get("retry-after")) * 1000 || 2000 * 2 ** attempt;
+    await sleep(Math.min(wait, 60_000));
+  }
+}
 
 /** A Wikipedia/Wikidata link as OSM writes it: "Q12345" or "en:Article title". */
 export type WikiRef = string;
@@ -40,15 +51,19 @@ export async function pageViews(refs: Iterable<WikiRef>): Promise<Map<WikiRef, n
   const out = new Map<WikiRef, number>();
   let failed = 0;
   try {
-    // 1. Wikidata ids -> English article titles, 50 at a time.
+    // 1. Wikidata ids -> English article titles, 50 at a time, one request at a time.
     const qids = all.filter((r) => /^Q\d+$/.test(r) && !(r in cache.titles));
     for (let i = 0; i < qids.length; i += 50) {
       const ids = qids.slice(i, i + 50);
-      const url = `https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=sitelinks&sitefilter=enwiki&ids=${ids.join("|")}`;
-      const res = await fetch(url, { headers: UA });
-      if (!res.ok) throw new Error(`wikidata HTTP ${res.status}`);
-      const j: any = await res.json();
-      for (const id of ids) cache.titles[id] = j.entities?.[id]?.sitelinks?.enwiki?.title ?? null;
+      const url = `https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&maxlag=5&props=sitelinks&sitefilter=enwiki&ids=${ids.join("|")}`;
+      try {
+        const res = await politeFetch(url);
+        if (!res.ok) { failed += ids.length; continue; }
+        const j: any = await res.json();
+        if (j.error) { failed += ids.length; continue; }
+        for (const id of ids) cache.titles[id] = j.entities?.[id]?.sitelinks?.enwiki?.title ?? null;
+      } catch { failed += ids.length; }
+      await sleep(200);
     }
     const titleOf = (r: WikiRef) => (r.startsWith("en:") ? r.slice(3) : cache.titles[r] ?? null);
     // 2. Page views over the last 12 full months.
@@ -58,13 +73,13 @@ export async function pageViews(refs: Iterable<WikiRef>): Promise<Map<WikiRef, n
     const ymd = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
     const titles = [...new Set(all.map(titleOf).filter((t): t is string => !!t && !(t in cache.views)))];
     let next = 0;
-    await Promise.all(Array.from({ length: 6 }, async () => {
+    await Promise.all(Array.from({ length: 4 }, async () => {
       while (next < titles.length) {
         const title = titles[next++];
         const art = encodeURIComponent(title.replace(/ /g, "_"));
         const url = `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/${art}/monthly/${ymd(start)}00/${ymd(end)}00`;
         try {
-          const res = await fetch(url, { headers: UA });
+          const res = await politeFetch(url);
           if (res.status === 404) { cache.views[title] = 0; continue; }
           if (!res.ok) { failed++; continue; }
           const j: any = await res.json();
