@@ -1,4 +1,5 @@
 import maplibregl, { type Map as MlMap } from "maplibre-gl";
+import { addLocateControl } from "./heading";
 import nearestPointOnLine from "@turf/nearest-point-on-line";
 import { lineString, point } from "@turf/helpers";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -40,7 +41,7 @@ export function TrailPage({ id }: { id: string }) {
     const m = createMap(mapEl.current, { bounds: trail.bbox as [number, number, number, number], fitBoundsOptions: { padding: 40 } });
     map.current = m;
     m.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
-    m.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), "top-right");
+    addLocateControl(m);
     m.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-left");
     m.on("style.load", () => {
       m.addSource("trail", { type: "geojson", data: lineString(trail.geometry) });
