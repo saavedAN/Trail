@@ -1,4 +1,5 @@
 import maplibregl, { type GeoJSONSource, type Map as MlMap } from "maplibre-gl";
+import { addLocateControl } from "./heading";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadTrail } from "./data";
 import { applyFilters, type Filters } from "./filters";
@@ -68,7 +69,7 @@ export function Explore({ trails, filters, me, activeFilters }: Props) {
     const m = createMap(el.current!, saved() ?? {});
     map.current = m;
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    m.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), "top-right");
+    addLocateControl(m);
     m.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-left");
     m.on("moveend", () => {
       try { sessionStorage.setItem("explore-view", JSON.stringify({ center: m.getCenter(), zoom: m.getZoom() })); } catch { /* ignore */ }

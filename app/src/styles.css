@@ -189,3 +189,12 @@ main { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .spark-label { position: absolute; top: -2px; right: 0; font-size: 11px; background: var(--surface); padding: 0 0 2px 6px; border-radius: 0 0 0 6px; }
 .dist-label { padding: 3px 9px; border-radius: 999px; border: 1.5px solid #fff; background: rgb(255 255 255 / .9); color: #333; font-size: 13px; font-weight: 600; box-shadow: 0 1px 4px rgb(0 0 0 / .3); cursor: pointer; }
 .dist-label.on { background: #1f2a1f; color: #fff; z-index: 2; }
+
+/* Which way the phone is facing: a fading blue cone on the location dot (like Apple Maps). */
+.heading-cone {
+  position: absolute; left: 50%; top: 50%; width: 110px; height: 110px; margin: -55px 0 0 -55px;
+  z-index: -1; pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(29, 161, 242, .9) 0, rgba(29, 161, 242, .5) 40%, rgba(29, 161, 242, 0) 70%);
+  clip-path: polygon(46% 43%, 54% 43%, 80% 0%, 20% 0%);
+}
+.maplibregl-user-location-dot-stale .heading-cone { display: none !important; }
